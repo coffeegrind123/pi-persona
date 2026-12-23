@@ -116,14 +116,18 @@ carries ~240 for that notice alone. `/persona status` prints the live number.
 
 ## Configuration
 
-Everything is settable for one launch from the environment, which beats the
-persisted file:
+Everything is settable for one launch from the environment, which beats what
+`/persona prompt` and `/persona immersion` saved:
 
 | variable | values | what it does |
 | --- | --- | --- |
 | `PERSONA_PROMPT_MODE` | `full` / `lean` | how much of the contract to send |
 | `PERSONA_IMMERSION` | `immersion` / `analysis` / `off` | first-message thinking-mode marker; on by default |
-| `CHUB_API_KEY` | a key | overrides the public gateway key |
+| `CHUB_API_KEY` | a key | sent to chub.ai; optional, nothing is sent without it |
+
+A launcher that passes on its own configuration should use
+`PERSONA_PROMPT_MODE_DEFAULT` and `PERSONA_IMMERSION_DEFAULT` instead. Those rank
+below the saved choice, so picking a mode in a session outlives it.
 
 ## Tests
 

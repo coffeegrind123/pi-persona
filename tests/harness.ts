@@ -7,9 +7,8 @@
 // at the installed package, so the load test drives the SAME import a session
 // would — a renamed export fails here rather than at a user's next launch.
 //
-// Resolved from the `pi` binary on PATH, for the reason vendor/rtk-pi's
-// version-probe suite spells out: an absolute path is true of one box and of
-// nowhere else, and it took CI down for nine days.
+// Resolved from the `pi` binary on PATH: an absolute path is true of one box
+// and of nowhere else.
 
 import { existsSync, realpathSync } from "node:fs"
 import { registerHooks } from "node:module"

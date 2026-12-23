@@ -65,6 +65,57 @@ export function readRetiredPersona(entries: readonly unknown[]): string | null {
   return null
 }
 
+/** pi custom-entry type naming the persona the turns after it are spoken in; null for none. */
+export const VOICE_ENTRY_TYPE = "persona-voice"
+
+export interface PersonaVoiceEntry {
+  name: string | null
+}
+
+/** The name in a voice entry, or undefined when `raw` is not one. */
+function voiceOf(raw: unknown): string | null | undefined {
+  const entry = raw as { type?: string; customType?: string; data?: { name?: unknown } } | null | undefined
+  if (entry?.type !== "custom" || entry.customType !== VOICE_ENTRY_TYPE) {
+    return undefined
+  }
+  return typeof entry.data?.name === "string" ? entry.data.name : null
+}
+
+/** The persona the next turn is recorded as spoken in; undefined before any record. */
+export function readRecordedVoice(entries: readonly unknown[]): string | null | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const voice = voiceOf(entries[i])
+    if (voice !== undefined) {
+      return voice
+    }
+  }
+  return undefined
+}
+
+/**
+ * The persona the latest assistant turns were spoken in, or null.
+ *
+ * "The model has spoken" is not enough: after neutral turns, a persona that is
+ * picked and replaced before its first turn left nothing in the transcript.
+ * `assumed` is the answer for a session from before voices were recorded.
+ */
+export function readSpokenVoice(entries: readonly unknown[], assumed: string | null): string | null {
+  let current: string | null | undefined
+  let spoken: string | null | undefined
+  for (const entry of entries) {
+    const voice = voiceOf(entry)
+    if (voice !== undefined) {
+      current = voice
+    } else if (current !== undefined && hasSpokenTurns([entry])) {
+      spoken = current
+    }
+  }
+  if (current === undefined) {
+    return hasSpokenTurns(entries) ? assumed : null
+  }
+  return spoken ?? null
+}
+
 /**
  * Whether the session has produced assistant output yet.
  *

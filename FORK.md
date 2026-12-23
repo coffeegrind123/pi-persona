@@ -23,9 +23,9 @@ together.
 
 Nothing needs installing. The extension's only bare import is pi's own package
 (`getAgentDir`, plus two `import type`s that are erased before it runs), which pi
-resolves from its own module root — the same arrangement `vendor/rtk-pi` uses,
-and for the same reason: pi is started in *your* project, not in this checkout,
-so `.pi/extensions/` auto-discovery would never find it.
+resolves from its own module root. It is loaded by path because pi is started in
+*your* project, not in this checkout, so `.pi/extensions/` auto-discovery would
+never find it.
 
 ## What the system actually is
 
@@ -103,9 +103,10 @@ users with software engineering tasks", "The user will primarily request you to
 perform software engineering tasks". Neither sentence is in pi's prompt. A guide
 to sentences that are not there is dead weight at best and confusing at worst.
 
-The port quotes pi's actual opening — read off `buildSystemPrompt()` on the
-installed binary — and `tests/prompt.test.ts` asserts those exact strings, so pi
-rewording them fails here rather than at a user's next launch.
+The port quotes pi's actual opening, and `tests/prompt.test.ts` looks each quoted
+sentence up in the installed pi's `buildSystemPrompt()`, so pi rewording one
+fails there. (It once compared the block with a copy of the sentences, and stayed
+green after pi had reworded two of them.)
 
 ### 3. A two-word name stays two words
 
@@ -114,10 +115,10 @@ openclaude reads the persona's name back out of the file with
 character. "Ada Lovelace" is therefore stored, displayed, and interpolated into
 every one of the ~40 `${name}` slots in the block as **"Ada"**.
 
-The extraction prompt mandates a framing sentence that ends the name with a full
-stop, so the wide form (`/persona of ([^.\n]{1,60})\./i`) is tried first and
-openclaude's narrow form is kept as the fallback for a file whose sentence was
-reworded. A library copied from an openclaude install still resolves — including
+The extraction prompt mandates "persona of `<NAME>`. Adopt …", so the name is read
+up to that (`/persona of ([^\n]{1,60}?)\. Adopt\b/i`), which keeps the full stops in
+"Dr. Strange". The first-full-stop form and openclaude's narrow form are the
+fallbacks for a file whose sentence was reworded. A library copied from an openclaude install still resolves — including
 its `IDENTITY.md` and `identities/` names, which are read but never written.
 
 ### 4. The inline threshold follows the window
@@ -298,10 +299,13 @@ persona:
 
 Three details that are not obvious:
 
-- **It fires only if the model actually spoke.** A persona switched off before it
-  produced a turn left nothing in the transcript to bleed, and naming it would
-  spend ~220 tokens at offset 0 to introduce the model to a character it has
-  never seen. The user is still told, because their persona really was removed.
+- **It fires only if the model actually spoke in that voice.** A persona switched
+  off before it produced a turn left nothing in the transcript to bleed, and
+  naming it would spend ~220 tokens at offset 0 to introduce the model to a
+  character it has never seen. An assistant turn on its own proves nothing — it
+  may be neutral, or an earlier persona's — so `before_agent_start` records whose
+  voice the coming turns are in (`persona-voice`, written only when it changes).
+  The user is still told, because their persona really was removed.
 - **It is never announced against itself.** Re-extracting or re-activating the
   persona you are already wearing retires it and brings it straight back; there
   is no bleed between a voice and itself.
@@ -426,6 +430,19 @@ defect into the mechanism.
 hit this, roleplay or not) and drops the metaphor rule, the check and the
 plain-is-not-tame clause: ~200 tokens against `full`'s ~490.
 
+## Untrusted cards
+
+A card is somebody else's text, and it is read in a turn that has `bash` and
+`write`. The extraction prompt says it is data; `</` is written `<\/` inside the
+card JSON, so a field cannot close its wrapper; and a persona body that holds one
+of this package's own tags has it defused before it reaches the system prompt.
+None of that makes a hostile card safe to obey — it removes the easy ways to look
+like something other than a card.
+
+The gateway's answers are read up to 16 MB. Redirects are followed by hand, https
+only, because fetch keeps custom headers across origins and would hand
+`CHUB_API_KEY` to wherever the redirect points.
+
 ## What it costs
 
 Measured on the installed pi 0.84.4 by capturing a real
@@ -494,19 +511,6 @@ Written down because each was considered and dropped, not overlooked.
   the hot path. The extension test asserts those four events have no handler, so
   a future edit that puts one there has to change a test that says why.
 
-## The `killed`-before-`code` rule does not apply here
-
-`vendor/rtk-pi/FORK.md` §5, and AH3/AI5, enumerate a rule about `pi.exec`: pi's
-`execCommand` resolves a child it killed on the timeout with `code: code ?? 0`,
-so a wedged command looks exactly like a healthy one that printed nothing, and
-`killed` must be read before `code`.
-
-**This package has no `pi.exec` call sites at all** — its one external dependency
-is `fetch` against chub.ai, bounded by an `AbortSignal` on every call
-(`tests/chub.test.ts` asserts one is present on both endpoints). It is therefore
-not a root for `vendor/pi-subagents-lite/tests/exec-verdicts.test.ts`, and should
-be added as one the day it grows a first `pi.exec`.
-
 ## Layout
 
 ```
@@ -520,7 +524,7 @@ src/processor.ts    the extraction turn: prompt, thresholds, shape summary
 src/switch.ts       retiring the outgoing persona: the half a file delete cannot
                     do, and how it survives a resume
 src/immersion.ts    the first-message marker and its gates
-src/settings.ts     persisted modes; the environment wins over the file
+src/settings.ts     persisted modes: launch override, file, launcher default
 extensions/index.ts the pi coupling: command, before_agent_start, input, status
 ```
 

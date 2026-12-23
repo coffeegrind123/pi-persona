@@ -7,8 +7,7 @@
 // has neither, so the flow is the same and the coupling is entirely different.
 //
 // Every decision lives in ../src/*.ts, which import nothing from pi so they can
-// be tested with bare node. This file is the pi coupling and nothing else — the
-// same split vendor/rtk-pi uses.
+// be tested with bare node. This file is the pi coupling and nothing else.
 //
 // The window cost, measured (see FORK.md): with no persona active this
 // extension contributes ZERO tokens — before_agent_start returns undefined and
@@ -23,7 +22,7 @@
 // still full of the old voice — and FORK.md's "Switching a persona switches the
 // old one OFF" has the account.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { basename } from "node:path"
 
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent"
@@ -57,17 +56,19 @@ import {
 } from "../src/processor.ts"
 import { loadSettings, saveSettings, type PersonaSettings } from "../src/settings.ts"
 import {
-  hasSpokenTurns,
+  type PersonaVoiceEntry,
+  readRecordedVoice,
   readRetiredPersona,
+  readSpokenVoice,
   shouldAnnounceRetired,
   SWITCH_ENTRY_TYPE,
+  VOICE_ENTRY_TYPE,
 } from "../src/switch.ts"
 import { describeCard, flattenCardForViewer } from "../src/sections.ts"
 import {
   clearActive,
   getActivePersonaName,
   getActivePersonaPath,
-  invalidateNameCache,
   listLocalPersonas,
   listLooseCardJsonFiles,
   parsePersonaName,
@@ -75,8 +76,9 @@ import {
   readCard,
   resolveActivePersonaPath,
   stageCardForProcessing,
+  writeActive,
 } from "../src/storage.ts"
-import type { CharaCardV2, ChubSearchNode, SortMode } from "../src/types.ts"
+import type { CharaCardV2, ChubSearchNode, LocalPersonaEntry, SortMode } from "../src/types.ts"
 
 const COMMAND = "persona"
 const STATUS_KEY = "persona"
@@ -139,32 +141,51 @@ export default function personaExtension(pi: ExtensionAPI) {
   }
 
   /**
-   * Switch the current persona OFF, and remember whose voice the transcript is
-   * now carrying.
-   *
-   * Every path that selects a new persona goes through this first — activation
-   * from the library, extraction from a card, and `/persona clear`. Switching
-   * off is not the same as overwriting: the extraction path in particular used
-   * to run the turn that writes <New>'s voice profile with <Old>'s whole
-   * `<active_persona>` block at offset 0 of its system prompt, and the
-   * contaminated profile was then cached in the library and re-used for every
-   * later activation of that card. See ../src/switch.ts for the full account.
-   *
-   * `removed` and `retired` are separate answers to separate questions: a
-   * persona file whose framing sentence cannot be parsed is still a persona that
-   * was switched off, and reporting it as "there was no active persona" would be
-   * a lie told by a regex.
+   * The persona that was active when this session was opened. Only used for a
+   * session from before voices were recorded; see readSpokenVoice.
    */
-  function retireActive(ctx: ExtensionContext): { removed: boolean; retired: string | null } {
+  let voiceBeforeRecords: string | null = null
+
+  /** Record whose voice the coming turn is in, when that changed. */
+  function recordVoice(ctx: ExtensionContext, name: string | null): void {
+    if (name === (readRecordedVoice(sessionEntries(ctx)) ?? null)) {
+      return
+    }
+    const entry: PersonaVoiceEntry = { name }
+    try {
+      pi.appendEntry(VOICE_ENTRY_TYPE, entry)
+    } catch (err) {
+      // Bookkeeping for a later switch; this turn still gets its persona.
+      console.warn("[persona] could not record the persona's voice", err)
+    }
+  }
+
+  /**
+   * The one way the active persona changes: to `body`, or to none for null.
+   *
+   * The outgoing persona is switched off, not just overwritten: its name is kept
+   * when the transcript is in its voice, so the block can say that voice is
+   * over. See ../src/switch.ts. The new file is written first, so a write that
+   * fails leaves the old persona on and nothing recorded.
+   *
+   * `removed` and `retired` are separate answers: a persona file whose framing
+   * sentence cannot be parsed is still a persona that was switched off.
+   */
+  function switchTo(ctx: ExtensionContext, body: string | null): { removed: boolean; retired: string | null } {
     const outgoing = getActivePersonaName(root)
-    const removed = clearActive(root)
-    if (!removed || !outgoing) return { removed, retired: null }
-    // Recorded only when the model has actually spoken. A persona switched off
-    // before it ever produced a turn left nothing in the transcript to bleed,
-    // and naming it would spend ~220 tokens at offset 0 for the rest of the
-    // session introducing the model to a character it has never seen. The USER
-    // is still told — their persona really was removed.
-    if (!hasSpokenTurns(sessionEntries(ctx))) return { removed, retired: outgoing }
+    const hadActive = resolveActivePersonaPath(root) !== null
+    if (body !== null) {
+      writeActive(root, body)
+    }
+    const removed = body === null ? clearActive(root) : hadActive
+    if (!removed || !outgoing) {
+      return { removed, retired: null }
+    }
+    // A persona that never spoke left nothing in the transcript to imitate, and
+    // naming it would introduce it. The USER is still told: it was removed.
+    if (readSpokenVoice(sessionEntries(ctx), voiceBeforeRecords) !== outgoing) {
+      return { removed, retired: outgoing }
+    }
     retiredPersona = outgoing
     try {
       pi.appendEntry(SWITCH_ENTRY_TYPE, { retired: outgoing, at: new Date().toISOString() })
@@ -191,6 +212,7 @@ export default function personaExtension(pi: ExtensionAPI) {
     // previous session's retirement into a branch that never had that voice in
     // it. Read unconditionally, so an empty branch clears it.
     retiredPersona = readRetiredPersona(sessionEntries(ctx))
+    voiceBeforeRecords = getActivePersonaName(root)
     refreshStatus(ctx)
   })
 
@@ -200,9 +222,10 @@ export default function personaExtension(pi: ExtensionAPI) {
   // anchors the model on "neutral coding assistant" and the persona is read as
   // decoration on top of that. pi hands us the whole built prompt, so first
   // means concatenating in front of it.
-  pi.on("before_agent_start", async event => {
+  pi.on("before_agent_start", async (event, ctx) => {
     try {
       const body = readActivePersona(root)
+      recordVoice(ctx, body ? (parsePersonaName(body) ?? null) : null)
       if (!body) {
         // No persona, but this session HAD one and spoke in it. The block is off
         // the prompt; the transcript is not, and "the neutral voice returns next
@@ -267,13 +290,8 @@ export default function personaExtension(pi: ExtensionAPI) {
    */
   function priorUserMessages(ctx: ExtensionContext): PriorMessage[] {
     const out: PriorMessage[] = []
-    let entries: readonly unknown[] = []
-    try {
-      entries = ctx.sessionManager.getEntries()
-    } catch {
-      return out
-    }
-    for (const raw of entries) {
+    // The branch: after /tree, a turn on an abandoned branch is not in the context.
+    for (const raw of sessionEntries(ctx)) {
       const e = raw as { type?: string; message?: { role?: string; content?: unknown } }
       if (e?.type !== "message") continue
       const role = e.message?.role
@@ -295,22 +313,13 @@ export default function personaExtension(pi: ExtensionAPI) {
 
   // ── activation ───────────────────────────────────────────────────────────
 
-  /**
-   * Copy a library persona straight to the active slot. No model turn.
-   *
-   * The outgoing persona is switched off first rather than overwritten. The
-   * file write is the same either way; what `retireActive` adds is the record
-   * of whose voice the transcript is carrying, which is the half of the switch
-   * a file write cannot do.
-   */
+  /** Copy a library persona straight to the active slot. No model turn. */
   function activateCached(
     ctx: ExtensionContext,
     personaPath: string,
   ): { name: string; retired: string | null } {
     const body = readFileSync(personaPath, "utf8")
-    const { retired } = retireActive(ctx)
-    writeFileSync(getActivePersonaPath(root), body, "utf8")
-    invalidateNameCache()
+    const { retired } = switchTo(ctx, body)
     return { name: parsePersonaName(body) ?? "Custom", retired }
   }
 
@@ -358,7 +367,7 @@ export default function personaExtension(pi: ExtensionAPI) {
     // persona's block. That is the whole point: this turn writes a PERSISTENT
     // artefact, and a profile written under <Old>'s "everything you say comes
     // out in <Old>'s voice" is cached in the library and re-used forever.
-    const { retired } = retireActive(ctx)
+    const { retired } = switchTo(ctx, null)
     const contextWindow = ctx.getContextUsage()?.contextWindow ?? ctx.model?.contextWindow ?? null
     const prompt = buildProcessPrompt({
       card,
@@ -408,11 +417,17 @@ export default function personaExtension(pi: ExtensionAPI) {
     }
     const labels: string[] = []
     const actions: Array<() => Promise<void> | void> = []
+    const labelFor = (e: LocalPersonaEntry): string =>
+      `${e.isActive ? "● " : "  "}${e.meta?.originalName ?? e.slug} — ${e.personaPath ? "extracted" : "card only"}`
+    // select() answers with the label, so two entries with one label would both open the first.
+    const uses = new Map<string, number>()
+    for (const e of entries) {
+      uses.set(labelFor(e), (uses.get(labelFor(e)) ?? 0) + 1)
+    }
     for (const e of entries) {
       const name = e.meta?.originalName ?? e.slug
-      const mark = e.isActive ? "● " : "  "
-      const cached = e.personaPath ? "extracted" : "card only"
-      labels.push(`${mark}${name} — ${cached}`)
+      const label = labelFor(e)
+      labels.push(uses.get(label) === 1 ? label : `${label} (${e.slug})`)
       actions.push(async () => {
         if (e.personaPath) {
           const choice = await ctx.ui.select(`${name}`, [
@@ -627,6 +642,7 @@ export default function personaExtension(pi: ExtensionAPI) {
         tools: undefined,
         mode: settings.promptMode,
         commandName: COMMAND,
+        retired: retiredPersona,
       })
       if (section) {
         lines.push(
@@ -670,14 +686,14 @@ export default function personaExtension(pi: ExtensionAPI) {
       const mode = await ctx.ui.select("Persona prompt block", [...PROMPT_MODES, BACK])
       if (!mode || mode === BACK || !isPromptMode(mode)) return
       settings = { ...settings, promptMode: mode }
-      saveSettings(root, settings)
+      saveSettings(root, { promptMode: mode })
       ctx.ui.notify(`Persona block: ${mode}.`, "info")
       return
     }
     const mode = await ctx.ui.select("Immersion marker", [...IMMERSION_MODES, BACK])
     if (!mode || mode === BACK || !isImmersionMode(mode)) return
     settings = { ...settings, immersionMode: mode }
-    saveSettings(root, settings)
+    saveSettings(root, { immersionMode: mode })
     ctx.ui.notify(`Immersion marker: ${mode}.`, "info")
   }
 
@@ -720,7 +736,7 @@ export default function personaExtension(pi: ExtensionAPI) {
       case "Settings":
         return settingsMenu(ctx)
       case "Clear the active persona": {
-        ctx.ui.notify(clearedText(retireActive(ctx)), "info")
+        ctx.ui.notify(clearedText(switchTo(ctx, null)), "info")
         refreshStatus(ctx)
         return
       }
@@ -824,7 +840,7 @@ export default function personaExtension(pi: ExtensionAPI) {
             return
           }
           case "clear": {
-            const text = clearedText(retireActive(ctx))
+            const text = clearedText(switchTo(ctx, null))
             refreshStatus(ctx)
             if (ctx.hasUI) ctx.ui.notify(text, "info")
             else console.log(text)
@@ -840,7 +856,7 @@ export default function personaExtension(pi: ExtensionAPI) {
               return
             }
             settings = { ...settings, immersionMode: tail }
-            saveSettings(root, settings)
+            saveSettings(root, { immersionMode: tail })
             ctx.ui.notify(`Immersion marker: ${tail}.`, "info")
             return
           }
@@ -854,7 +870,7 @@ export default function personaExtension(pi: ExtensionAPI) {
               return
             }
             settings = { ...settings, promptMode: tail }
-            saveSettings(root, settings)
+            saveSettings(root, { promptMode: tail })
             ctx.ui.notify(`Persona block: ${tail}.`, "info")
             return
           }
