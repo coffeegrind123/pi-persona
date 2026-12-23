@@ -18,6 +18,8 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -158,7 +160,7 @@ export function listLocalPersonas(root: string): LocalPersonaEntry[] {
     }
     const isActive = !!(
       activeName &&
-      meta &&
+      typeof meta?.originalName === "string" &&
       activeName.toLowerCase() === meta.originalName.toLowerCase()
     )
     entries.push({ slug: name, dir: full, cardPath, personaPath, metaPath, meta, isActive })
@@ -182,6 +184,22 @@ export function listLooseCardJsonFiles(root: string): string[] {
     }
   }
   return out.sort()
+}
+
+/** Make `body` the active persona: whole or not at all, so a failed write keeps the old one. */
+export function writeActive(root: string, body: string): void {
+  const path = getActivePersonaPath(root)
+  const tmp = `${path}.${process.pid}.tmp`
+  try {
+    writeFileSync(tmp, body, "utf8")
+    renameSync(tmp, path)
+  } catch (err) {
+    rmSync(tmp, { force: true })
+    throw err
+  }
+  // Reads prefer PERSONA.md, but a legacy file left here would come back if it were deleted by hand.
+  rmSync(join(root, LEGACY_PERSONA_FILE), { force: true })
+  invalidateNameCache()
 }
 
 /** Remove the active persona. Clears BOTH names, so a legacy file cannot
@@ -213,7 +231,9 @@ export function clearActive(root: string): boolean {
  * whose sentence was reworded.
  */
 export function parsePersonaName(md: string): string | null {
-  const wide = md.match(/persona of ([^.\n]{1,60})\./i)
+  // The mandated sentence goes on ". Adopt …"; a name can hold full stops of its own ("Dr. Strange").
+  const wide =
+    md.match(/persona of ([^\n]{1,60}?)\. Adopt\b/i) ?? md.match(/persona of ([^.\n]{1,60})\./i)
   if (wide?.[1]) {
     const name = wide[1].trim()
     if (name) return name

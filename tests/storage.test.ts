@@ -301,3 +301,18 @@ test("the extraction prompt asks for both, and states the real budgets", async (
   assert.ok(EXTRACTION_PROMPT.includes("FIRST PERSON"), "About me must be asked for in first person")
   assert.ok(EXTRACTION_PROMPT.includes("DIFFERENT VOICES"))
 })
+
+test("parsePersonaName keeps full stops that belong to the name", () => {
+  for (const name of ["Dr. Strange", "J.A.R.V.I.S.", "Mrs. Danvers"]) {
+    assert.equal(parsePersonaName(`speaks with the persona of ${name}. Adopt their voice.`), name)
+  }
+})
+
+test("a meta.json without a name does not break the listing", () => {
+  const r = mkdtempSync(join(tmpdir(), "persona-meta-"))
+  const staged = stageCardForProcessing(r, { spec: "chara_card_v2", spec_version: "2.0", data: { name: "Nadia" } } as never)
+  writeFileSync(staged.metaPath, "{}", "utf8")
+  writeFileSync(join(r, PERSONA_FILE), "the persona of Nadia. Adopt", "utf8")
+  assert.equal(listLocalPersonas(r)[0]!.isActive, false)
+  rmSync(r, { recursive: true, force: true })
+})
