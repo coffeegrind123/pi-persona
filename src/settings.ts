@@ -32,36 +32,42 @@ export function settingsPath(root: string): string {
 }
 
 /**
- * Read settings. The environment wins over the file, so an operator can change
- * either for one launch without editing state that then outlives the launch.
+ * Read settings. First valid value wins: PERSONA_* (set for this launch), the
+ * file (picked with /persona), PERSONA_*_DEFAULT (what a launcher passes from
+ * its own config), then DEFAULT_SETTINGS. A launcher that exported its config as
+ * PERSONA_* would undo a /persona choice at every session start.
  * An unparseable or partial file degrades to defaults rather than throwing —
  * a corrupt settings file must not be the reason a session has no persona.
  */
 export function loadSettings(root: string, env: NodeJS.ProcessEnv = process.env): PersonaSettings {
-  const out: PersonaSettings = { ...DEFAULT_SETTINGS }
-  try {
-    const path = settingsPath(root)
-    if (existsSync(path)) {
-      const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<PersonaSettings>
-      if (typeof raw?.immersionMode === "string" && isImmersionMode(raw.immersionMode)) {
-        out.immersionMode = raw.immersionMode
-      }
-      if (typeof raw?.promptMode === "string" && isPromptMode(raw.promptMode)) {
-        out.promptMode = raw.promptMode
-      }
-    }
-  } catch {
-    /* defaults */
+  const saved = readFile(root)
+  return {
+    immersionMode:
+      [env.PERSONA_IMMERSION, saved.immersionMode, env.PERSONA_IMMERSION_DEFAULT].find(
+        (v): v is ImmersionMode => typeof v === "string" && isImmersionMode(v),
+      ) ?? DEFAULT_SETTINGS.immersionMode,
+    promptMode:
+      [env.PERSONA_PROMPT_MODE, saved.promptMode, env.PERSONA_PROMPT_MODE_DEFAULT].find(
+        (v): v is PromptMode => typeof v === "string" && isPromptMode(v),
+      ) ?? DEFAULT_SETTINGS.promptMode,
   }
-  const envImmersion = env.PERSONA_IMMERSION
-  if (envImmersion && isImmersionMode(envImmersion)) out.immersionMode = envImmersion
-  const envPrompt = env.PERSONA_PROMPT_MODE
-  if (envPrompt && isPromptMode(envPrompt)) out.promptMode = envPrompt
-  return out
 }
 
-export function saveSettings(root: string, settings: PersonaSettings): void {
+function readFile(root: string): Partial<Record<keyof PersonaSettings, unknown>> {
+  const path = settingsPath(root)
+  if (!existsSync(path)) {
+    return {}
+  }
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** Save only what was chosen: the other value in memory may be a one-launch override. */
+export function saveSettings(root: string, chosen: Partial<PersonaSettings>): void {
   const path = settingsPath(root)
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, "utf8")
+  writeFileSync(path, `${JSON.stringify({ ...readFile(root), ...chosen }, null, 2)}\n`, "utf8")
 }

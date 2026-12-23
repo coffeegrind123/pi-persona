@@ -77,3 +77,22 @@ test("a nonsense environment value is ignored rather than obeyed", () => {
   assert.deepEqual(s, DEFAULT_SETTINGS)
   rmSync(r, { recursive: true, force: true })
 })
+
+test("precedence: caller, then the file, then the launcher's default, then ours", () => {
+  const r = root()
+  const launcher = { PERSONA_IMMERSION_DEFAULT: "off", PERSONA_PROMPT_MODE_DEFAULT: "lean" }
+  assert.deepEqual(loadSettings(r, launcher), { immersionMode: "off", promptMode: "lean" })
+  saveSettings(r, { immersionMode: "analysis", promptMode: "full" })
+  assert.deepEqual(loadSettings(r, launcher), { immersionMode: "analysis", promptMode: "full" })
+  const caller = { ...launcher, PERSONA_IMMERSION: "immersion", PERSONA_PROMPT_MODE: "lean" }
+  assert.deepEqual(loadSettings(r, caller), { immersionMode: "immersion", promptMode: "lean" })
+  rmSync(r, { recursive: true, force: true })
+})
+
+test("saving one setting keeps the other one in the file", () => {
+  const r = root()
+  saveSettings(r, { immersionMode: "off" })
+  saveSettings(r, { promptMode: "lean" })
+  assert.deepEqual(loadSettings(r, {}), { immersionMode: "off", promptMode: "lean" })
+  rmSync(r, { recursive: true, force: true })
+})
