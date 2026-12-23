@@ -12,6 +12,9 @@ import type { CharaCardV2, ChubSearchResponse, SortMode } from "./types.ts"
 
 export const PAGE_SIZE = 8
 export const DEFAULT_TIMEOUT_MS = 15_000
+const MAX_REDIRECTS = 5
+/** A card with a large lorebook is a few MB; past this the answer is not a card. */
+export const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 export const SORT_MODES: SortMode[] = [
   "trending",
@@ -62,6 +65,51 @@ function headers(extra: Record<string, string> = {}): Record<string, string> {
   return k ? { "ch-api-key": k, samwise: k, ...extra } : { ...extra }
 }
 
+/** The body as text, given up on once it passes the cap: `res.json()` reads any size. */
+async function readCapped(res: Response): Promise<string> {
+  const decoder = new TextDecoder()
+  let bytes = 0
+  let text = ""
+  // Leaving the loop early cancels the stream.
+  for await (const chunk of (res.body ?? []) as AsyncIterable<Uint8Array>) {
+    bytes += chunk.length
+    if (bytes > MAX_RESPONSE_BYTES) {
+      throw new Error(`chub.ai's answer is larger than ${MAX_RESPONSE_BYTES} bytes`)
+    }
+    text += decoder.decode(chunk, { stream: true })
+  }
+  return text + decoder.decode()
+}
+
+/**
+ * GET with redirects followed here. fetch drops only `Authorization` when a
+ * redirect changes origin, so it would hand the operator's key to the new host.
+ */
+async function getFollowing(url: string, init: RequestInit, doFetch: typeof fetch): Promise<Response> {
+  const origin = new URL(url).origin
+  let current = url
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const sameOrigin = new URL(current).origin === origin
+    const res = await doFetch(current, {
+      ...init,
+      method: "GET",
+      redirect: "manual",
+      headers: sameOrigin ? init.headers : {},
+    })
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null
+    if (!location) {
+      return res
+    }
+    await res.body?.cancel()
+    const next = new URL(location, current)
+    if (next.protocol !== "https:") {
+      throw new Error(`chub.ai sent a redirect to ${next.protocol}//, which is not followed`)
+    }
+    current = next.href
+  }
+  throw new Error(`chub.ai sent more than ${MAX_REDIRECTS} redirects`)
+}
+
 export function sortParams(sort: SortMode): string {
   switch (sort) {
     case "trending":
@@ -107,15 +155,17 @@ export async function searchCharacters(opts: SearchOptions): Promise<ChubSearchR
     headers: headers({ "Content-Type": "application/json" }),
     // A bodyless POST is not the same request. Upstream sends `{}`; so do we.
     body: "{}",
+    // Nothing here needs a redirect, and following one would forward the key.
+    redirect: "manual",
     signal: opts.signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
   })
   if (!res.ok) {
-    const body = await res.text().catch(() => "")
+    const body = await readCapped(res).catch(() => "")
     throw new Error(
       `chub search failed: ${res.status} ${res.statusText} — ${body.slice(0, 200)}`,
     )
   }
-  const json = (await res.json()) as ChubSearchResponse
+  const json = JSON.parse(await readCapped(res)) as ChubSearchResponse
   if (!json?.data?.nodes) {
     throw new Error(
       `chub search returned unexpected shape: ${JSON.stringify(json).slice(0, 200)}`,
@@ -134,18 +184,18 @@ export async function downloadCard(
   fetchImpl?: typeof fetch,
 ): Promise<CharaCardV2> {
   const doFetch = fetchImpl ?? fetch
-  const res = await doFetch(buildCardUrl(projectId), {
-    method: "GET",
+  const init = {
     headers: headers(key() ? { "private-token": key() as string } : {}),
     signal: signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-  })
+  }
+  const res = await getFollowing(buildCardUrl(projectId), init, doFetch)
   if (!res.ok) {
-    const body = await res.text().catch(() => "")
+    const body = await readCapped(res).catch(() => "")
     throw new Error(
       `chub card download failed (${projectId}): ${res.status} ${res.statusText} — ${body.slice(0, 200)}`,
     )
   }
-  const json = (await res.json()) as CharaCardV2
+  const json = JSON.parse(await readCapped(res)) as CharaCardV2
   if (!json?.data?.name) {
     throw new Error(
       `chub card ${projectId} returned unexpected shape: ${JSON.stringify(json).slice(0, 200)}`,

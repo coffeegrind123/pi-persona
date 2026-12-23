@@ -6,6 +6,7 @@ import {
   buildSearchUrl,
   downloadCard,
   isSortMode,
+  MAX_RESPONSE_BYTES,
   PAGE_SIZE,
   searchCharacters,
   SORT_HINT,
@@ -15,13 +16,7 @@ import {
 import type { CharaCardV2 } from "../src/types.ts"
 
 function jsonResponse(body: unknown, ok = true, status = 200): Response {
-  return {
-    ok,
-    status,
-    statusText: ok ? "OK" : "Bad",
-    json: async () => body,
-    text: async () => JSON.stringify(body),
-  } as unknown as Response
+  return new Response(JSON.stringify(body), { status, statusText: ok ? "OK" : "Bad" })
 }
 
 const CARD: CharaCardV2 = {
@@ -216,4 +211,47 @@ test("every request carries an abort signal", async () => {
   }) as unknown as typeof fetch)
   assert.ok(searchSignal instanceof AbortSignal)
   assert.ok(cardSignal instanceof AbortSignal)
+})
+
+test("a response past the size cap is refused while it streams", async () => {
+  const chunk = new Uint8Array(1024 * 1024)
+  let sent = 0
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      // Bounded so an uncapped reader fails here instead of filling memory.
+      if (sent > MAX_RESPONSE_BYTES * 2) {
+        controller.close()
+        return
+      }
+      sent += chunk.length
+      controller.enqueue(chunk)
+    },
+  })
+  await assert.rejects(downloadCard(1, undefined, async () => new Response(endless)), /larger than/)
+  assert.ok(sent <= MAX_RESPONSE_BYTES + 4 * chunk.length, `read ${sent} bytes`)
+})
+
+test("a redirect is followed without the key once it leaves the gateway", async () => {
+  process.env.CHUB_API_KEY = "test-key"
+  try {
+    const seen: Array<{ url: string; headers: Record<string, string>; redirect?: string }> = []
+    const hops = ["https://gateway.chub.ai/moved", "https://files.example.com/card.json"]
+    const got = await downloadCard(1, undefined, (async (url: string, init: RequestInit) => {
+      seen.push({ url, headers: init.headers as Record<string, string>, redirect: init.redirect })
+      const location = hops[seen.length - 1]
+      return location ? new Response(null, { status: 302, headers: { location } }) : jsonResponse(CARD)
+    }) as unknown as typeof fetch)
+    assert.equal(got.data.name, "Nadia")
+    assert.deepEqual(seen.map(s => s.headers["private-token"]), ["test-key", "test-key", undefined])
+    assert.equal(seen[2]!.headers["ch-api-key"], undefined)
+    assert.ok(seen.every(s => s.redirect === "manual"), "fetch must not follow on its own: it keeps the key")
+  } finally {
+    delete process.env.CHUB_API_KEY
+  }
+})
+
+test("a redirect to plain http, or without end, is refused", async () => {
+  const to = (location: string) => (async () => new Response(null, { status: 302, headers: { location } })) as unknown as typeof fetch
+  await assert.rejects(downloadCard(1, undefined, to("http://127.0.0.1/")), /redirect/)
+  await assert.rejects(downloadCard(1, undefined, to("https://gateway.chub.ai/loop")), /redirect/)
 })
