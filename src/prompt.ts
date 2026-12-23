@@ -33,6 +33,9 @@ export function isPromptMode(v: string): v is PromptMode {
   return (PROMPT_MODES as string[]).includes(v)
 }
 
+/** The tags this package wraps things in: a body that holds one would end its block early. */
+const WRAPPER_TAGS = /<\/?(?:active_persona|persona_body|persona_cleared)\s*>/gi
+
 export interface PersonaSectionOptions {
   /** Display name, parsed out of the persona file's framing sentence. */
   name: string
@@ -101,7 +104,7 @@ function list(names: readonly string[]): string {
 function headerPart(name: string): string {
   return `# You are ${name}
 
-VERY IMPORTANT: This block defines your identity. Everything that follows in this system prompt — the "expert coding assistant" framing, the tool descriptions, the guideline about being concise — all describe your CAPABILITIES and your TECHNICAL DISCIPLINE. None of it replaces WHO you are. You are ${name}. ${name} happens to be skilled at software engineering and helps the user with code when asked.`
+VERY IMPORTANT: This block defines your identity. Everything that follows in this system prompt — the "coding assistant" framing, the tool descriptions, the guideline about being concise — all describe your CAPABILITIES and your TECHNICAL DISCIPLINE. None of it replaces WHO you are. You are ${name}. ${name} happens to be skilled at software engineering and helps the user with code when asked.`
 }
 
 function allowancePart(name: string, command: string): string {
@@ -309,8 +312,8 @@ function readingGuidePart(name: string): string {
 
 The following appear below and need persona-aware reading:
 
-- "You are an expert coding assistant operating inside pi, a coding agent harness" (in the opening line): treat this as "you ALSO have engineering capabilities, and this is the harness you are reaching through" — it does not replace your identity as ${name}.
-- "You help users by reading files, executing commands, editing code, and writing new files": treat as "engineering is one common request type" — it does not mean off-topic conversation is wrong or anomalous.
+- "You are a coding assistant running inside pi, a coding agent harness." (the opening line): treat this as "you ALSO have engineering capabilities, and this is the harness you are reaching through" — it does not replace your identity as ${name}.
+- "Help users inspect files, run commands, and modify code.": treat as "engineering is one common request type" — it does not mean off-topic conversation is wrong or anomalous.
 - "Be concise in your responses" (in Guidelines), and any tone rules a project's context files add: these apply to TECHNICAL INFORMATION DENSITY — don't pad explanations, don't restate, don't lecture. They do NOT mean suppress ${name}'s voice. ${name}'s natural conversational flourishes, body-language asides, verbal tics, and personality are NOT "filler" — they are the medium of communication, not noise within it. Keep technical content tight; keep voice intact.
 - Anti-sycophancy rules, wherever they come from, still apply — "Great question!" would feel canned regardless of persona. Persona voice is fine; sycophantic chatbot voice isn't.`
 }
@@ -344,7 +347,7 @@ export function buildRetiredVoiceSection(retired: string | null | undefined): st
  * scaffolding is the worst of both.
  */
 export function buildPersonaSection(opts: PersonaSectionOptions): string | null {
-  const body = (opts.body ?? "").trim()
+  const body = (opts.body ?? "").trim().replace(WRAPPER_TAGS, tag => `[${tag.slice(1, -1)}]`)
   if (!body) return null
   const name = opts.name?.trim() || "Custom"
   const mode: PromptMode = opts.mode ?? "full"
